@@ -1,0 +1,812 @@
+import sys, os, re, ssl, time, json, ctypes, base64, string, shutil, hashlib, random, socket, asyncio, threading, subprocess, traceback, configparser, urllib.request
+import win32api, win32gui, win32con, win32process, win32ui
+from datetime import datetime
+import websockets
+
+os.environ["QT_OPENGL"] = "software"
+os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
+
+from PyQt6.QtWidgets import *
+from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal, QBuffer, QIODevice
+from PyQt6.QtGui import QIcon, QGuiApplication, QImage, QPainter
+
+GIST_ID = "2d7a460d1cded34279de821ba48b4413"
+GITHUB_TOKEN = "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"
+
+LICENSE_API_URL = "https://google.com" + "/macros/s/AKfycbx3JVG8weQjmz7IvtPAEZsbDyCzrJluGnPCvLPRJEXB5_v-49FwflxvXOBLVy4IyeLr/exec?id="
+
+_SSL_CTX = ssl._create_unverified_context()
+_API_OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_SSL_CTX))
+
+def check_license_online(login_id, server_name=""):
+    cid = str(login_id).strip()
+    if not cid.isdigit(): return False, "ID MT5 phải là chữ số!"
+    if "trial" in server_name.lower() or "demo" in server_name.lower(): return True, "Demo/Trial hợp lệ"
+    err = ""
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(f"{LICENSE_API_URL}{cid}&t={int(time.time())}", headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
+            raw = _API_OPENER.open(req, timeout=10).read().decode("utf-8", errors="ignore")
+            val = "".join(c for c in raw if c.isalnum() or c in "/_").strip()
+            low = val.lower()
+            if not low or any(x in low for x in ["not_found", "doctype", "html"]):
+                return False, f"ID ({cid}) chưa kích hoạt! Liên hệ t.me/biendichea"
+            if "live" in low: return True, "Bản quyền vĩnh viễn (LIVE)"
+            if "/" in val and len(val.split("/")) == 3:
+                d, m, y = map(int, val.split("/"))
+                if datetime.now() > datetime(y, m, d, 23, 59, 59): return False, f"ID ({cid}) hết hạn ngày {val}!"
+                return True, f"Hợp lệ đến {val}"
+            return False, f"Lỗi trạng thái ({val})"
+        except Exception as e:
+            err = str(e); time.sleep(0.5)
+    return False, f"Lỗi kết nối mạng VPS! ({err})"
+def get_work_dir():
+    base = os.path.dirname(os.path.abspath(sys.argv[0]))
+    p = os.path.join(base, "MT5_Data")
+    try:
+        os.makedirs(p, exist_ok=True)
+        return p
+    except Exception:
+        fallback = os.path.join(os.environ.get("LOCALAPPDATA", "."), "MT5_AllInOne")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+WORK_DIR = get_work_dir()
+INSTANCE_NAME = os.path.basename(os.path.dirname(WORK_DIR))
+CORE_DIR = os.path.join(getattr(sys, '_MEIPASS', os.path.abspath(".")), "MT5_Core")
+CLOUDFLARED_EXE = os.path.join(CORE_DIR, "cloudflared.exe")
+SESS_FILE = os.path.join(WORK_DIR, "exness_sessions.json")
+PIN_FILE = os.path.join(WORK_DIR, "remote_pin.txt")
+EXNESS_SERVERS = [f"Exness-MT5Real{i}" if i > 1 else "Exness-MT5Real" for i in range(1, 51)] + [f"Exness-MT5Trial{i}" if i > 1 else "Exness-MT5Trial" for i in range(1, 15)]
+make_pass_key = lambda pin: hashlib.sha256(str(pin).strip().encode("utf-8")).hexdigest()
+
+def get_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+def update_gist_tunnel(pass_key, ws_url):
+    if not pass_key or not ws_url or "DAN_MA_TOKEN" in GITHUB_TOKEN:
+        return False
+    api_url = "https://" + "api." + "github.com" + "/gists/" + GIST_ID
+    headers = {
+        "Authorization": "token " + GITHUB_TOKEN.strip(),
+        "Accept": "application/vnd.github.v3+json",
+        "User-Agent": "BiendichEA-MT5"
+    }
+    try:
+        req = urllib.request.Request(api_url, headers=headers)
+        with _API_OPENER.open(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw = data.get("files", {}).get("mt5_dir.json", {}).get("content", "{}")
+        directory = json.loads(raw or "{}")
+    except Exception:
+        directory = {}
+
+    directory[pass_key] = ws_url
+    payload = json.dumps({"files": {"mt5_dir.json": {"content": json.dumps(directory)}}}).encode("utf-8")
+    try:
+        patch_req = urllib.request.Request(api_url, data=payload, headers=headers, method="PATCH")
+        patch_req.add_header("Content-Type", "application/json")
+        with _API_OPENER.open(patch_req, timeout=10) as resp:
+            return resp.status in (200, 201)
+    except Exception:
+        return False
+
+class BotScanner(QThread):
+    found, done = pyqtSignal(str, str), pyqtSignal(int)
+    def run(self):
+        cnt, skip = 0, {"Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information", "Recovery"}
+        for d in [f"{c}:\\" for c in string.ascii_uppercase if os.path.exists(f"{c}:\\")]:
+            try:
+                for r, dirs, files in os.walk(d, topdown=True):
+                    dirs[:] = [x for x in dirs if x not in skip and not x.startswith((".", "$"))]
+                    if "mt5_data" in r.lower() or "mt5_allinone" in r.lower(): dirs[:] = []; continue
+                    for f in files:
+                        if f.lower().endswith(".ex5"): self.found.emit(f, os.path.join(r, f)); cnt += 1
+            except Exception: pass
+        self.done.emit(cnt)
+class RemoteBridge(QThread):
+    cmd_received = pyqtSignal(dict)
+    req_frame = pyqtSignal(str)
+
+    def __init__(self, mw):
+        super().__init__()
+        self.mw = mw
+        self.running = True
+        self.ws_url = ""
+        self.last_registered_pk = ""
+        self.clients = set()
+        self.stream_target = ""
+        self.latest_jpg = None
+        self.latest_jpg_id = ""
+        self.cf_proc = None
+        self.loop = None
+
+    def set_frame_bytes(self, login, jpg_bytes):
+        self.latest_jpg_id = str(login)
+        self.latest_jpg = jpg_bytes
+
+    def trigger_fast_mode(self, sec=120):
+        pin = self.mw.remote_pin.strip()
+        if len(pin) >= 4 and self.ws_url:
+            pk = make_pass_key(pin)
+            if pk != self.last_registered_pk:
+                self.last_registered_pk = pk
+                threading.Thread(target=update_gist_tunnel, args=(pk, self.ws_url), daemon=True).start()
+
+    def _build_state_json(self):
+        accs = [{
+            "login": str(a["login"]).strip(),
+            "server": a["server"],
+            "bot": os.path.basename(a.get("bot", "")),
+            "sym": a.get("sym", ""),
+            "tf": a.get("tf", ""),
+            "active": self.mw.is_tab_open(a["login"])
+        } for a in self.mw.current_accs]
+        bots = [{"name": n, "path": p} for n, p in self.mw.found_bots]
+        sess = list(reversed(list(self.mw.rw_sess().keys())))
+        return json.dumps({"type": "state", "accounts": accs, "bots": bots, "sessions": sess})
+
+    def _start_cloudflared(self, port):
+        if not os.path.exists(CLOUDFLARED_EXE):
+            return
+        cmd = [CLOUDFLARED_EXE, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"]
+        try:
+            self.cf_proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, creationflags=0x08000000
+            )
+            pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+            for line in self.cf_proc.stdout:
+                if not self.running: break
+                m = pattern.search(line)
+                if m:
+                    self.ws_url = m.group(0).replace("https://", "wss://")
+                    pin = self.mw.remote_pin.strip()
+                    if len(pin) >= 4:
+                        pk = make_pass_key(pin)
+                        self.last_registered_pk = pk
+                        update_gist_tunnel(pk, self.ws_url)
+                    break
+        except Exception:
+            pass
+
+    async def _ws_handler(self, websocket):
+        self.clients.add(websocket)
+        try:
+            async for message in websocket:
+                try:
+                    data = json.loads(message)
+                except Exception:
+                    continue
+                pin = self.mw.remote_pin.strip()
+                pk = make_pass_key(pin) if len(pin) >= 4 else ""
+                if not pk or data.get("pass_key") != pk:
+                    await websocket.send(json.dumps({"type": "auth_fail"}))
+                    break
+
+                cmd = data.get("cmd", "")
+                if cmd == "auth":
+                    await websocket.send(self._build_state_json())
+                elif cmd == "ping":
+                    pass
+                elif cmd == "view_screen":
+                    tid = str(data.get("target_id", "")).strip()
+                    self.req_frame.emit(tid)
+                elif cmd == "stream_on":
+                    self.stream_target = str(data.get("target_id", "")).strip()
+                    self.req_frame.emit(self.stream_target)
+                elif cmd == "stream_off":
+                    self.stream_target = ""
+                else:
+                    self.cmd_received.emit(data)
+        except Exception:
+            pass
+        finally:
+            self.clients.discard(websocket)
+            if not self.clients:
+                self.stream_target = ""
+
+    async def _broadcast_loop(self):
+        last_sent_bytes = None
+        last_state_ts = 0
+        while self.running:
+            now = time.time()
+            pin = self.mw.remote_pin.strip()
+            if len(pin) >= 4 and self.ws_url:
+                pk = make_pass_key(pin)
+                if pk != self.last_registered_pk:
+                    self.last_registered_pk = pk
+                    threading.Thread(target=update_gist_tunnel, args=(pk, self.ws_url), daemon=True).start()
+
+            if self.clients:
+                if self.stream_target:
+                    self.req_frame.emit(self.stream_target)
+                if self.latest_jpg and self.latest_jpg is not last_sent_bytes:
+                    last_sent_bytes = self.latest_jpg
+                    for ws in list(self.clients):
+                        try: await ws.send(self.latest_jpg)
+                        except Exception: pass
+                if now - last_state_ts >= 1.2:
+                    last_state_ts = now
+                    st = self._build_state_json()
+                    for ws in list(self.clients):
+                        try: await ws.send(st)
+                        except Exception: pass
+            await asyncio.sleep(0.08 if self.stream_target else 0.25)
+
+    def run(self):
+        port = get_free_port()
+        threading.Thread(target=self._start_cloudflared, args=(port,), daemon=True).start()
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        async def main():
+            async with websockets.serve(self._ws_handler, "127.0.0.1", port, max_size=2**22):
+                await self._broadcast_loop()
+        try:
+            self.loop.run_until_complete(main())
+        except Exception:
+            pass
+
+    def stop(self):
+        self.running = False
+        if self.cf_proc:
+            try: self.cf_proc.terminate()
+            except Exception: pass
+class MT5Tab(QWidget):
+    def __init__(self, acc, mw, apply_bot=False):
+        super().__init__()
+        self.acc, self.mw, self.apply_bot, self.login, self.proc, self.hwnd = acc, mw, apply_bot, str(acc["login"]).strip(), None, None
+        self.ready_at = time.time() + 10.0
+        self.lay = QVBoxLayout(self); self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lbl = QLabel(f"Đang mở MT5 #{self.login} ({acc['server']})...", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.lay.addWidget(self.lbl); QTimer.singleShot(50, self.run_mt5)
+
+    def fast_copy_mt5(self, src, dst):
+        os.makedirs(dst, exist_ok=True)
+        for r, _, files in os.walk(src):
+            tr = dst if os.path.relpath(r, src) == "." else os.path.join(dst, os.path.relpath(r, src))
+            os.makedirs(tr, exist_ok=True)
+            for f in files:
+                if f.lower() in {"metaeditor64.exe", "uninstall.exe", "cloudflared.exe"}: continue
+                df = os.path.join(tr, f)
+                if not os.path.exists(df):
+                    with open(os.path.join(r, f), "rb") as fs, open(df, "wb") as fd: shutil.copyfileobj(fs, fd, 1048576)
+
+    def block_mt5_update(self, inst):
+        ap = os.environ.get("APPDATA", "")
+        pd = os.environ.get("PROGRAMDATA", "C:\\ProgramData")
+        term_root = os.path.join(ap, "MetaQuotes", "Terminal")
+        targets = [
+            os.path.join(inst, "LiveUpdate"), os.path.join(inst, "liveupdate"),
+            os.path.join(inst, "Bases", "LiveUpdate"), os.path.join(term_root, "Common", "LiveUpdate"),
+            os.path.join(ap, "MetaQuotes", "WebInstall"), os.path.join(pd, "MetaQuotes", "WebInstall")
+        ]
+        if os.path.isdir(term_root):
+            try:
+                for sub in os.listdir(term_root):
+                    sp = os.path.join(term_root, sub)
+                    if os.path.isdir(sp):
+                        targets.extend([os.path.join(sp, "liveupdate"), os.path.join(sp, "LiveUpdate")])
+            except Exception: pass
+        for p in targets:
+            try:
+                if os.path.isdir(p):
+                    subprocess.run(["icacls", p, "/reset", "/T", "/C"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+                    shutil.rmtree(p, ignore_errors=True)
+                if not os.path.exists(p):
+                    os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").close()
+                subprocess.run(["attrib", "+R", "+S", "+H", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+                subprocess.run(["icacls", p, "/inheritance:r", "/deny", "Everyone:(W,D,WDAC,WO)", "Administrators:(W,D)", "SYSTEM:(W,D)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+            except Exception: pass
+
+    def run_mt5(self):
+        try:
+            inst = os.path.join(WORK_DIR, f"MT5_{self.login}"); exe = os.path.join(inst, "terminal64.exe")
+            cfg_dir = os.path.join(inst, "Config")
+            if not os.path.exists(exe): self.fast_copy_mt5(CORE_DIR, inst)
+            self.block_mt5_update(inst)
+
+            os.makedirs(cfg_dir, exist_ok=True)
+            c_ini = os.path.join(cfg_dir, "common.ini"); ccfg = configparser.ConfigParser(); ccfg.optionxform = str
+            try: ccfg.read(c_ini, encoding="utf-16")
+            except Exception: pass
+            ccfg.setdefault("Charts", {})["MaxBars"] = "100"
+            for k, v in [("Enabled", "1"), ("AllowLiveTrading", "1"), ("AllowDllImport", "1"), ("WebRequest", "1")]:
+                ccfg.setdefault("Experts", {})[k] = v
+            with open(c_ini, "w", encoding="utf-16") as f: ccfg.write(f, space_around_delimiters=False)
+
+            t_ini = os.path.join(cfg_dir, "terminal.ini"); tcfg = configparser.ConfigParser(); tcfg.optionxform = str
+            try: tcfg.read(t_ini, encoding="utf-16")
+            except Exception: pass
+            for k, v in [("ShowNavigator","0"), ("ShowMarketWatch","0"), ("ShowToolbox","0"), ("ShowDataWindow","0")]:
+                tcfg.setdefault("Window", {})[k] = v
+            with open(t_ini, "w", encoding="utf-16") as f: tcfg.write(f, space_around_delimiters=False)
+
+            bp = self.acc.get("bot", "")
+            bn = ""
+            if bp and os.path.exists(bp):
+                exp = os.path.join(inst, "MQL5", "Experts")
+                os.makedirs(exp, exist_ok=True)
+                bn = "ActiveBot"
+                shutil.copy2(bp, os.path.join(exp, f"{bn}.ex5"))
+
+            if self.apply_bot:
+                shutil.rmtree(os.path.join(inst, "Profiles", "Charts"), ignore_errors=True)
+                shutil.rmtree(os.path.join(inst, "MQL5", "Profiles", "Charts"), ignore_errors=True)
+
+            has_chart = os.path.exists(os.path.join(inst, "Profiles", "Charts", "Default", "chart01.chr")) or os.path.exists(os.path.join(inst, "MQL5", "Profiles", "Charts", "Default", "chart01.chr"))
+            sym = self.acc.get("sym", "XAUUSDc").strip() or "XAUUSDc"
+            tf = self.acc.get("tf", "M1").strip() or "M1"
+            ini = os.path.join(inst, "login.ini")
+            with open(ini, "w", encoding="utf-16") as f:
+                f.write(f"[Common]\nLogin={self.login}\nPassword={self.acc['password']}\nServer={self.acc['server']}\nKeepPrivate=1\nNewsEnable=0\n")
+                f.write(f"[Experts]\nAllowLiveTrading=1\nAllowDllImport=1\nEnabled=1\n[Charts]\nMaxBars=100\n")
+                if self.apply_bot or not has_chart:
+                    f.write(f"[StartUp]\nSymbol={sym}\nPeriod={tf}\n")
+                    if bn: f.write(f"Expert={bn}\n")
+
+            self.proc = subprocess.Popen([exe, "/portable", "/skipupdate", f"/config:{ini}"])
+            self.tmr = QTimer(self, timeout=self.embed); self.tmr.start(150)
+        except Exception as e: self.lbl.setText(f"Lỗi: {e}")
+
+    def maximize_chart(self):
+        if not self.hwnd or not win32gui.IsWindow(self.hwnd): return
+        mdi_clients = []
+        def find_mdi(h, _):
+            if win32gui.GetClassName(h) == "MDIClient":
+                mdi_clients.append(h)
+        try:
+            win32gui.EnumChildWindows(self.hwnd, find_mdi, None)
+            for mdi in mdi_clients:
+                charts = []
+                win32gui.EnumChildWindows(mdi, lambda ch, _: charts.append(ch) if win32gui.GetParent(ch) == mdi else None, None)
+                for ch in charts:
+                    win32gui.PostMessage(mdi, 0x0225, ch, 0)
+                    win32gui.PostMessage(ch, win32con.WM_SYSCOMMAND, win32con.SC_MAXIMIZE, 0)
+        except Exception: pass
+
+    def embed(self):
+        if not self.proc: return
+        target = None
+        def cb(h, _):
+            nonlocal target
+            if win32gui.IsWindowVisible(h) and "MetaQuotes::MetaTrader" in win32gui.GetClassName(h):
+                _, pid = win32process.GetWindowThreadProcessId(h)
+                if pid == self.proc.pid: target = h
+        win32gui.EnumWindows(cb, None)
+        if target:
+            self.tmr.stop(); self.hwnd = target
+            self.ready_at = time.time() + 4.5
+            st = (win32gui.GetWindowLong(target, win32con.GWL_STYLE) & ~(win32con.WS_CAPTION | win32con.WS_THICKFRAME)) | win32con.WS_POPUP
+            win32gui.SetWindowLong(target, win32con.GWL_STYLE, st); win32gui.SetWindowLong(target, win32con.GWL_HWNDPARENT, int(self.mw.winId()))
+            self.lbl.hide(); self.sync_pos()
+            for delay in (600, 1500, 3000):
+                QTimer.singleShot(delay, self.maximize_chart)
+
+    def close_mt5(self):
+        if self.hwnd and win32gui.IsWindow(self.hwnd):
+            win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+            if self.proc:
+                try: self.proc.wait(timeout=0.5)
+                except Exception: self.proc.terminate()
+        elif self.proc: self.proc.terminate()
+
+    def sync_pos(self):
+        if not self.hwnd or not win32gui.IsWindow(self.hwnd): return
+        if self.isVisible() and not self.mw.isMinimized():
+            win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
+            dpr, p = self.devicePixelRatioF(), self.mapToGlobal(self.rect().topLeft())
+            win32gui.MoveWindow(self.hwnd, int(p.x()*dpr), int(p.y()*dpr), int(self.width()*dpr), int(self.height()*dpr), True)
+        else: win32gui.ShowWindow(self.hwnd, win32con.SW_HIDE)
+
+    def showEvent(self, e): super().showEvent(e); self.sync_pos()
+    def hideEvent(self, e): super().hideEvent(e); self.sync_pos()
+    def resizeEvent(self, e): super().resizeEvent(e); self.sync_pos()
+class MainTool(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.closing, self.current_accs, self.found_bots = False, [], []
+        self.last_focused_ctrl = {}
+        self.cap_mode = None
+        self.last_cap_ts = 0.0
+        self.remote_pin = self.load_pin()
+        self.setWindowTitle(f"Exness MT5 Manager [{INSTANCE_NAME}] - t.me/biendichea"); self.resize(1366, 768)
+        ico = os.path.join(getattr(sys, '_MEIPASS', os.path.abspath(".")), "logo.ico")
+        if os.path.exists(ico): self.setWindowIcon(QIcon(ico))
+
+        self.tabs = QTabWidget(tabsClosable=True)
+        self.tabs.tabCloseRequested.connect(self.close_tab); self.tabs.currentChanged.connect(self.sync_all)
+        self.setCentralWidget(self.tabs)
+
+        self.menu_page = QWidget(); self.build_menu_ui()
+        self.tabs.addTab(self.menu_page, "🏠 Menu Chính")
+        self.tabs.tabBar().setTabButton(0, QTabBar.ButtonPosition.RightSide, None)
+
+        self.refresh_sessions(); self.scan()
+        self.remote = RemoteBridge(self)
+        self.remote.cmd_received.connect(self.execute_remote_cmd)
+        self.remote.req_frame.connect(self.capture_to_bridge)
+        self.remote.start()
+
+    def load_pin(self):
+        try: return open(PIN_FILE, "r", encoding="utf-8").read().strip() if os.path.exists(PIN_FILE) else ""
+        except Exception: return ""
+
+    def save_pin(self):
+        pin = self.ed_remote_pin.text().strip()
+        if len(pin) < 4: return QMessageBox.warning(self, "Mật khẩu ngắn", "Vui lòng đặt mật khẩu tối thiểu 4 ký tự!")
+        self.remote_pin = pin
+        with open(PIN_FILE, "w", encoding="utf-8") as f: f.write(pin)
+        if hasattr(self, "remote"): self.remote.trigger_fast_mode(120)
+        QMessageBox.information(self, "Đã lưu", "Đã bật kết nối Telegram! Nhập đúng mật khẩu này trên điện thoại để điều khiển.")
+
+    def build_menu_ui(self):
+        lay = QVBoxLayout(self.menu_page); lay.setContentsMargins(20, 15, 20, 15); lay.setSpacing(12)
+        hb = QHBoxLayout()
+        t = QLabel(f"QUẢN LÝ EXNESS MT5 ({INSTANCE_NAME})"); t.setStyleSheet("font-size:18px;font-weight:bold;color:#89b4fa;")
+        pl = QLabel("🔐 Pass ĐK Telegram:"); pl.setStyleSheet("font-size:13px;font-weight:bold;color:#a6e3a1;")
+        self.ed_remote_pin = QLineEdit(self.remote_pin); self.ed_remote_pin.setPlaceholderText("Pass (>=4 ký tự)..."); self.ed_remote_pin.setFixedWidth(180)
+        bs = QPushButton("💾 Lưu Pass", clicked=self.save_pin); bs.setStyleSheet("background:#a6e3a1;color:#111;padding:5px 10px;")
+        cp = QLabel("Bản quyền: t.me/biendichea"); cp.setStyleSheet("font-size:13px;font-weight:bold;color:#f9e2af;background:#313244;padding:4px 10px;border-radius:4px;")
+        hb.addWidget(t); hb.addStretch()
+        for w in [pl, self.ed_remote_pin, bs, cp]: hb.addWidget(w)
+        lay.addLayout(hb)
+
+        box = QGroupBox("Thêm Tài Khoản Exness MT5"); box.setStyleSheet("QGroupBox{border:1px solid #45475a;border-radius:6px;margin-top:8px;padding-top:12px;font-weight:bold;color:#89b4fa;}")
+        form = QGridLayout(box); form.setSpacing(8)
+        self.ed_login = QLineEdit(placeholderText="Nhập ID MT5..."); self.ed_pass = QLineEdit(placeholderText="Mật khẩu...", echoMode=QLineEdit.EchoMode.Password)
+        self.cb_srv = QComboBox(editable=True); self.cb_srv.addItems(EXNESS_SERVERS)
+        self.cb_bot = QComboBox(); self.btn_scan = QPushButton("🔄 Quét Bot", clicked=self.scan)
+        self.ed_sym = QLineEdit("XAUUSDc"); self.cb_tf = QComboBox(); self.cb_tf.addItems(["M1", "M5", "M15", "H1", "H4"])
+        self.btn_add = QPushButton("➕ Thêm ID (Đăng nhập tiếp ID thứ 2, 3...)", clicked=self.add_account); self.btn_add.setStyleSheet("background:#a6e3a1;color:#111;font-size:13px;padding:8px;")
+
+        form.addWidget(QLabel("ID Tài Khoản:"), 0, 0); form.addWidget(self.ed_login, 0, 1); form.addWidget(QLabel("Mật Khẩu:"), 0, 2); form.addWidget(self.ed_pass, 0, 3)
+        form.addWidget(QLabel("Máy Chủ:"), 1, 0); form.addWidget(self.cb_srv, 1, 1); form.addWidget(QLabel("Chọn Bot:"), 1, 2); form.addWidget(self.cb_bot, 1, 3); form.addWidget(self.btn_scan, 1, 4)
+        form.addWidget(QLabel("Cặp Tiền:"), 2, 0); form.addWidget(self.ed_sym, 2, 1); form.addWidget(QLabel("Khung:"), 2, 2); form.addWidget(self.cb_tf, 2, 3)
+        form.addWidget(self.btn_add, 3, 0, 1, 5); lay.addWidget(box)
+
+        sb = QHBoxLayout(); self.cb_sess = QComboBox(); self.cb_sess.setMinimumWidth(280)
+        sb.addWidget(QLabel("Phiên đã lưu:")); sb.addWidget(self.cb_sess)
+        for txt, col, fn in [("📂 Mở Phiên", "#89b4fa", self.load_session), ("💾 Lưu Phiên", "#f9e2af", self.save_session), ("🗑️ Xóa Phiên", "#f38ba8", self.delete_session)]:
+            b = QPushButton(txt, clicked=fn); b.setStyleSheet(f"background:{col};color:#111;padding:6px 14px;"); sb.addWidget(b)
+        sb.addStretch(); lay.addLayout(sb)
+
+        self.tbl = QTableWidget(0, 6); self.tbl.setHorizontalHeaderLabels(["ID Tài Khoản", "Máy Chủ", "Bot Chạy", "Cặp Tiền", "Khung", "Thao Tác"])
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive); self.tbl.setColumnWidth(2, 240)
+        self.tbl.setStyleSheet("QTableWidget{background:#181825;gridline-color:#313244;} QHeaderView::section{background:#313244;padding:6px;font-weight:bold;}")
+        lay.addWidget(self.tbl)
+
+    def execute_remote_cmd(self, data):
+        cmd, tid = data.get("cmd"), str(data.get("target_id", "")).strip()
+        if cmd == "add":
+            lg, pw, sv = str(data.get("login", "")).strip(), str(data.get("password", "")).strip(), str(data.get("server", "Exness-MT5Real")).strip()
+            if not check_license_online(lg, sv)[0]: return
+            self.current_accs = [a for a in self.current_accs if str(a["login"]) != lg]
+            acc = {"login": lg, "password": pw, "server": sv, "bot": data.get("bot", ""), "sym": data.get("sym", "XAUUSDc"), "tf": data.get("tf", "M1")}
+            self.current_accs.append(acc); self.render_table(); self.open_mt5_tab(acc, True, True)
+        elif cmd == "toggle":
+            if self.is_tab_open(tid):
+                for i in range(1, self.tabs.count()):
+                    if self.tabs.widget(i).login == tid: self.close_tab(i); break
+            else:
+                for a in self.current_accs:
+                    if str(a["login"]).strip() == tid: self.open_mt5_tab(a, True, False); break
+        elif cmd == "update":
+            for a in self.current_accs:
+                if str(a["login"]).strip() == tid:
+                    for k in ["bot", "sym", "tf"]:
+                        if k in data: a[k] = data[k]
+                    self.render_table()
+                    for i in range(1, self.tabs.count()):
+                        if self.tabs.widget(i).login == tid:
+                            self.close_tab(i); time.sleep(0.4); break
+                    self.open_mt5_tab(a, True, True); break
+        elif cmd == "save_session" and self.current_accs:
+            k = f"📱 TG {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} ({len(self.current_accs)} ID)"
+            d = self.rw_sess(); d[k] = self.current_accs; self.rw_sess(d); self.refresh_sessions()
+        elif cmd == "load_session":
+            d = self.rw_sess(); sn = data.get("session_name", "")
+            if sn in d:
+                self.current_accs = [a for a in d[sn] if check_license_online(a["login"], a["server"])[0]]
+                self.render_table()
+                for a in self.current_accs: self.open_mt5_tab(a, False, False)
+        elif cmd == "delete_session":
+            d = self.rw_sess(); sn = data.get("session_name", "")
+            if sn in d: del d[sn]; self.rw_sess(d); self.refresh_sessions()
+        elif cmd == "click": self.click_mt5_screen(tid, float(data.get("rx", 0)), float(data.get("ry", 0)), right=False)
+        elif cmd == "rclick": self.click_mt5_screen(tid, float(data.get("rx", 0)), float(data.get("ry", 0)), right=True)
+        elif cmd == "type_text": self.type_mt5_text(tid, str(data.get("text", "")))
+        elif cmd == "key_press": self.press_mt5_key(tid, str(data.get("key", "")))
+    def is_img_black(self, img):
+        if not img or img.isNull() or img.width() <= 10 or img.height() <= 10: return True
+        w = img.width()
+        pts = [(w//4, 15), (w//2, 15), (3*w//4, 15)]
+        return all(img.pixelColor(x, y).red() == 0 and img.pixelColor(x, y).green() == 0 and img.pixelColor(x, y).blue() == 0 for x, y in pts)
+
+    def _grab_pw(self, hwnd, w, h, flag):
+        try:
+            hdc = win32gui.GetWindowDC(hwnd)
+            mfc = win32ui.CreateDCFromHandle(hdc)
+            sdc = mfc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(mfc, w, h)
+            sdc.SelectObject(bmp)
+            ctypes.windll.user32.PrintWindow(hwnd, sdc.GetSafeHdc(), flag)
+            info = bmp.GetInfo()
+            img = QImage(bmp.GetBitmapBits(True), info['bmWidth'], info['bmHeight'], QImage.Format.Format_RGB32).copy()
+            win32gui.DeleteObject(bmp.GetHandle()); sdc.DeleteDC(); mfc.DeleteDC(); win32gui.ReleaseDC(hwnd, hdc)
+            return None if self.is_img_black(img) else img
+        except Exception: return None
+
+    def capture_window_bg(self, hwnd):
+        try:
+            l, t, r, b = win32gui.GetWindowRect(hwnd)
+            w, h = r - l, b - t
+            if w <= 0 or h <= 0: return None
+            for flag in ([self.cap_mode] if self.cap_mode in (2, 0) else [2, 0]):
+                img = self._grab_pw(hwnd, w, h, flag)
+                if img: self.cap_mode = flag; return img
+            scr = QGuiApplication.primaryScreen()
+            if scr:
+                img = scr.grabWindow(hwnd).toImage()
+                if not self.is_img_black(img): return img
+        except Exception: pass
+        return None
+
+    def capture_to_bridge(self, login):
+        now = time.time()
+        if now - self.last_cap_ts < 0.06:
+            return
+        self.last_cap_ts = now
+        try:
+            login, tab = str(login).strip(), None
+            for i in range(1, self.tabs.count()):
+                if self.tabs.widget(i).login == login:
+                    tab = self.tabs.widget(i)
+                    if self.tabs.currentIndex() != i: self.tabs.setCurrentIndex(i)
+                    break
+            if not tab:
+                for a in self.current_accs:
+                    if str(a["login"]).strip() == login:
+                        self.open_mt5_tab(a, True, False)
+                        return
+                return
+
+            if not tab.hwnd or not win32gui.IsWindow(tab.hwnd):
+                return
+            if time.time() < tab.ready_at:
+                return
+
+            if self.isMinimized(): self.showNormal()
+            if not win32gui.IsWindowVisible(tab.hwnd): win32gui.ShowWindow(tab.hwnd, win32con.SW_SHOWNOACTIVATE)
+            tab.sync_pos()
+
+            base_img = self.capture_window_bg(tab.hwnd)
+            if not base_img or base_img.isNull(): return
+
+            _, t_pid = win32process.GetWindowThreadProcessId(tab.hwnd)
+            ml, mt, _, _ = win32gui.GetWindowRect(tab.hwnd)
+            dlgs = []
+            win32gui.EnumWindows(lambda h, _: dlgs.append(h) if h != tab.hwnd and win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == t_pid else None, None)
+            if dlgs:
+                pt = QPainter(base_img)
+                for dh in reversed(dlgs):
+                    di = self.capture_window_bg(dh)
+                    if di and not di.isNull():
+                        dl, dt, _, _ = win32gui.GetWindowRect(dh)
+                        pt.drawImage(dl - ml, dt - mt, di)
+                pt.end()
+
+            if base_img.width() > 960:
+                base_img = base_img.scaledToWidth(960, Qt.TransformationMode.FastTransformation)
+            buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); base_img.save(buf, "JPG", 68)
+            self.remote.set_frame_bytes(login, bytes(buf.data()))
+        except Exception:
+            pass
+
+    def find_deep_child(self, root, sx, sy):
+        cur = root
+        while True:
+            cx, cy = win32gui.ScreenToClient(cur, (sx, sy))
+            nxt = win32gui.ChildWindowFromPointEx(cur, (cx, cy), win32con.CWP_SKIPINVISIBLE | win32con.CWP_SKIPDISABLED)
+            if not nxt or nxt == cur: return cur, cx, cy
+            cur = nxt
+
+    def click_mt5_screen(self, login, rx, ry, right=False):
+        try:
+            login, tab = str(login).strip(), None
+            for i in range(1, self.tabs.count()):
+                if self.tabs.widget(i).login == login:
+                    if self.tabs.currentIndex() != i: self.tabs.setCurrentIndex(i)
+                    tab = self.tabs.widget(i); break
+            if not tab or not tab.hwnd or not win32gui.IsWindow(tab.hwnd): return
+            if not win32gui.IsWindowVisible(tab.hwnd): win32gui.ShowWindow(tab.hwnd, win32con.SW_SHOWNOACTIVATE); tab.sync_pos()
+
+            wl, wt, wr, wb = win32gui.GetWindowRect(tab.hwnd)
+            sx, sy = int(wl + (wr - wl) * rx), int(wt + (wb - wt) * ry)
+            th, t_pid = tab.hwnd, win32process.GetWindowThreadProcessId(tab.hwnd)[1]
+            def ed(h, _):
+                nonlocal th
+                if h != tab.hwnd and win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == t_pid:
+                    dl, dt, dr, db = win32gui.GetWindowRect(h)
+                    if dl <= sx <= dr and dt <= sy <= db: th = h
+            win32gui.EnumWindows(ed, None)
+
+            ch, cx, cy = self.find_deep_child(th, sx, sy)
+            self.last_focused_ctrl[login] = ch
+            slp = win32api.MAKELONG(sx & 0xFFFF, sy & 0xFFFF)
+            ht = win32gui.SendMessage(ch, win32con.WM_NCHITTEST, 0, slp)
+            if not right and ht in (win32con.HTMAXBUTTON, win32con.HTMINBUTTON, win32con.HTCLOSE, win32con.HTCAPTION):
+                if ht == win32con.HTMAXBUTTON: win32gui.ShowWindow(ch, win32con.SW_RESTORE if win32gui.IsZoomed(ch) else win32con.SW_MAXIMIZE)
+                elif ht == win32con.HTMINBUTTON: win32gui.ShowWindow(ch, win32con.SW_MINIMIZE)
+                elif ht == win32con.HTCLOSE: win32gui.PostMessage(ch, win32con.WM_CLOSE, 0, 0)
+                else:
+                    win32gui.PostMessage(ch, win32con.WM_NCLBUTTONDOWN, ht, slp); win32gui.PostMessage(ch, win32con.WM_NCLBUTTONUP, ht, slp)
+            else:
+                lp = win32api.MAKELONG(max(0, cx), max(0, cy))
+                win32gui.PostMessage(ch, win32con.WM_MOUSEACTIVATE, th, win32api.MAKELONG(win32con.HTCLIENT, win32con.WM_LBUTTONDOWN))
+                win32gui.PostMessage(ch, win32con.WM_MOUSEMOVE, 0, lp)
+                win32gui.PostMessage(ch, win32con.WM_RBUTTONDOWN if right else win32con.WM_LBUTTONDOWN, win32con.MK_RBUTTON if right else win32con.MK_LBUTTON, lp)
+                win32gui.PostMessage(ch, win32con.WM_RBUTTONUP if right else win32con.WM_LBUTTONUP, 0, lp)
+            QTimer.singleShot(50, lambda: self.capture_to_bridge(login))
+        except Exception: pass
+
+    def _get_target_ctrl(self, login):
+        c = self.last_focused_ctrl.get(login)
+        if c and win32gui.IsWindow(c): return c
+        for i in range(1, self.tabs.count()):
+            if self.tabs.widget(i).login == login: return self.tabs.widget(i).hwnd
+        return None
+
+    def type_mt5_text(self, login, text):
+        try:
+            c = self._get_target_ctrl(str(login).strip())
+            if c:
+                for ch in text: win32gui.PostMessage(c, win32con.WM_CHAR, ord(ch), 0)
+                QTimer.singleShot(50, lambda: self.capture_to_bridge(login))
+        except Exception: pass
+
+    def press_mt5_key(self, login, key_name):
+        try:
+            c = self._get_target_ctrl(str(login).strip())
+            vk = {"ENTER": win32con.VK_RETURN, "BACKSPACE": win32con.VK_BACK, "TAB": win32con.VK_TAB, "ESC": win32con.VK_ESCAPE, "DEL": win32con.VK_DELETE}.get(key_name.upper())
+            if c and vk:
+                win32gui.PostMessage(c, win32con.WM_KEYDOWN, vk, 0); win32gui.PostMessage(c, win32con.WM_KEYUP, vk, 0)
+                QTimer.singleShot(50, lambda: self.capture_to_bridge(login))
+        except Exception: pass
+    def is_tab_open(self, login):
+        lg = str(login).strip()
+        return any(self.tabs.widget(i).login == lg for i in range(1, self.tabs.count()))
+
+    def scan(self):
+        self.btn_scan.setEnabled(False); self.found_bots = []; self.cb_bot.clear(); self.cb_bot.addItem("-- Không chạy Bot --", "")
+        self.sc = BotScanner(); self.sc.found.connect(lambda n, p: (self.found_bots.append((n, p)), self.cb_bot.addItem(n, p)))
+        self.sc.done.connect(lambda n: (self.btn_scan.setEnabled(True), self.btn_scan.setText(f"🔄 Quét ({n})"), self.render_table())); self.sc.start()
+
+    def add_account(self):
+        lg, pw, sv = self.ed_login.text().strip(), self.ed_pass.text().strip(), self.cb_srv.currentText().strip()
+        if not (lg and pw and sv): return QMessageBox.warning(self, "Thiếu thông tin", "Nhập đủ ID, Mật khẩu và Máy chủ!")
+        self.btn_add.setEnabled(False); self.btn_add.setText("⏳ Đang kiểm tra..."); QApplication.processEvents()
+        ok, msg = check_license_online(lg, sv)
+        self.btn_add.setEnabled(True); self.btn_add.setText("➕ Thêm ID (Đăng nhập tiếp ID thứ 2, 3...)")
+        if not ok: return QMessageBox.critical(self, "Từ chối kích hoạt", msg)
+        self.current_accs = [a for a in self.current_accs if str(a["login"]) != lg]
+        acc = {"login": lg, "password": pw, "server": sv, "bot": self.cb_bot.currentData(), "sym": self.ed_sym.text().strip(), "tf": self.cb_tf.currentText()}
+        self.current_accs.append(acc); self.render_table(); self.ed_login.clear(); self.ed_pass.clear(); self.ed_login.setFocus()
+        self.open_mt5_tab(acc, False, True); QMessageBox.information(self, "Thành công", f"ID {lg}: {msg}")
+
+    def render_table(self):
+        self.tbl.setRowCount(len(self.current_accs))
+        for r, a in enumerate(self.current_accs):
+            lg = str(a["login"])
+            for c, val in enumerate([lg, a["server"]]):
+                it = QTableWidgetItem(str(val)); it.setTextAlignment(Qt.AlignmentFlag.AlignCenter); it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable); self.tbl.setItem(r, c, it)
+            cb_b = QComboBox(); cb_b.addItem("-- Không chạy Bot --", ""); sb = a.get("bot", ""); m = False
+            for n, p in self.found_bots:
+                cb_b.addItem(n, p)
+                if p == sb: cb_b.setCurrentIndex(cb_b.count()-1); m = True
+            if sb and not m: cb_b.addItem(os.path.basename(sb), sb); cb_b.setCurrentIndex(cb_b.count()-1)
+            ed_s = QLineEdit(a.get("sym", "XAUUSDc")); ed_s.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cb_t = QComboBox(); cb_t.addItems(["M1", "M5", "M15", "H1", "H4"]); cb_t.setCurrentText(a.get("tf", "M1"))
+            self.tbl.setCellWidget(r, 2, cb_b); self.tbl.setCellWidget(r, 3, ed_s); self.tbl.setCellWidget(r, 4, cb_t)
+
+            w = QWidget(); l = QHBoxLayout(w); l.setContentsMargins(2, 2, 2, 2); l.setSpacing(3)
+            for txt, col, fn in [("▶ Mở MT5", "#a6e3a1", lambda _, row=r: self.apply_row_action(row, True, False)), ("🔄 Cập nhật", "#f9e2af", lambda _, row=r: self.apply_row_action(row, True, True)), ("🗑️", "#f38ba8", lambda _, ix=lg: (setattr(self, "current_accs", [x for x in self.current_accs if str(x["login"]) != ix]), self.render_table()))]:
+                b = QPushButton(txt, clicked=fn); b.setStyleSheet(f"background:{col};color:#111;padding:3px;"); l.addWidget(b)
+            self.tbl.setCellWidget(r, 5, w)
+
+    def apply_row_action(self, row, switch=True, reload_bot=False):
+        if row >= len(self.current_accs): return
+        acc = self.current_accs[row]; ok, msg = check_license_online(acc["login"], acc["server"])
+        if not ok: return QMessageBox.critical(self, "Từ chối", msg)
+        if self.tbl.cellWidget(row, 2): acc["bot"] = self.tbl.cellWidget(row, 2).currentData()
+        if self.tbl.cellWidget(row, 3): acc["sym"] = self.tbl.cellWidget(row, 3).text().strip()
+        if self.tbl.cellWidget(row, 4): acc["tf"] = self.tbl.cellWidget(row, 4).currentText()
+        if reload_bot:
+            for i in range(1, self.tabs.count()):
+                if self.tabs.widget(i).login == str(acc["login"]):
+                    self.close_tab(i); time.sleep(0.4); break
+        self.open_mt5_tab(acc, switch, reload_bot)
+
+    def rw_sess(self, d=None):
+        if d is not None:
+            with open(SESS_FILE, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=2)
+        elif os.path.exists(SESS_FILE):
+            try: return json.load(open(SESS_FILE, "r", encoding="utf-8"))
+            except Exception: pass
+        return {}
+
+    def refresh_sessions(self):
+        self.cb_sess.clear(); d = self.rw_sess()
+        if not d: self.cb_sess.addItem("-- Chưa có phiên nào được lưu --", "")
+        else: [self.cb_sess.addItem(k, k) for k in reversed(list(d.keys()))]
+
+    def save_session(self):
+        if not self.current_accs: return QMessageBox.warning(self, "Trống", "Chưa có ID để lưu!")
+        for r in range(len(self.current_accs)):
+            if self.tbl.cellWidget(r, 2): self.current_accs[r]["bot"] = self.tbl.cellWidget(r, 2).currentData()
+            if self.tbl.cellWidget(r, 3): self.current_accs[r]["sym"] = self.tbl.cellWidget(r, 3).text().strip()
+            if self.tbl.cellWidget(r, 4): self.current_accs[r]["tf"] = self.tbl.cellWidget(r, 4).currentText()
+        k = f"🕒 {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} ({len(self.current_accs)} ID)"
+        d = self.rw_sess(); d[k] = self.current_accs; self.rw_sess(d); self.refresh_sessions()
+        QMessageBox.information(self, "Đã lưu", f"Đã lưu phiên:\n{k}")
+
+    def load_session(self):
+        k = self.cb_sess.currentData(); d = self.rw_sess()
+        if k in d:
+            vl = []
+            for a in d[k]:
+                ok, msg = check_license_online(a["login"], a["server"])
+                if ok: vl.append(a)
+                else: QMessageBox.warning(self, f"Bỏ qua ID {a['login']}", msg)
+            self.current_accs = vl; self.render_table()
+            for a in self.current_accs: self.open_mt5_tab(a, False, False)
+
+    def delete_session(self):
+        k = self.cb_sess.currentData(); d = self.rw_sess()
+        if k in d: del d[k]; self.rw_sess(d); self.refresh_sessions()
+
+    def open_mt5_tab(self, acc, switch=True, apply_bot=False):
+        lg = str(acc["login"])
+        for i in range(1, self.tabs.count()):
+            if self.tabs.widget(i).login == lg:
+                if switch: self.tabs.setCurrentIndex(i)
+                return
+        idx = self.tabs.addTab(MT5Tab(acc, self, apply_bot), f"MT5 #{lg}")
+        if switch: self.tabs.setCurrentIndex(idx)
+
+    def sync_all(self):
+        if not getattr(self, "closing", False) and hasattr(self, "tabs"):
+            for i in range(1, self.tabs.count()): self.tabs.widget(i).sync_pos()
+
+    def moveEvent(self, e): super().moveEvent(e); self.sync_all()
+    def resizeEvent(self, e): super().resizeEvent(e); self.sync_all()
+    def changeEvent(self, e): super().changeEvent(e); self.sync_all()
+
+    def close_tab(self, i):
+        if i == 0: return
+        t = self.tabs.widget(i)
+        if t: t.close_mt5()
+        self.tabs.removeTab(i)
+
+    def closeEvent(self, e):
+        self.closing = True
+        if hasattr(self, "remote"): self.remote.stop()
+        self.hide(); procs = []
+        for i in range(1, self.tabs.count()):
+            t = self.tabs.widget(i)
+            if t.hwnd and win32gui.IsWindow(t.hwnd): win32gui.PostMessage(t.hwnd, win32con.WM_CLOSE, 0, 0)
+            if t.proc: procs.append(t.proc)
+        for p in procs:
+            try: p.wait(timeout=0.8)
+            except Exception: p.terminate()
+        e.accept()
+
+if __name__ == "__main__":
+    sys.excepthook = lambda t, v, tb: QMessageBox.critical(None, "Lỗi", "".join(traceback.format_exception(t, v, tb)))
+    os.makedirs(WORK_DIR, exist_ok=True); app = QApplication(sys.argv)
+    app.setStyleSheet("QMainWindow,QWidget{background:#1e1e2e;color:#fff;} QComboBox,QLineEdit{background:#313244;padding:5px;border:1px solid #45475a;border-radius:4px;} QPushButton{background:#89b4fa;color:#111;font-weight:bold;padding:6px 12px;border-radius:4px;} QTabBar::tab{background:#313244;padding:8px 16px;} QTabBar::tab:selected{background:#a6e3a1;color:#111;}")
+    win = MainTool(); win.show(); sys.exit(app.exec())
