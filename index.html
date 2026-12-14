@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
 <title>BiendichEA - MT5 Remote</title>
+<script>
+  (function(){
+    var s = document.createElement("script");
+    s.src = "https://" + "telegram.org" + "/js/telegram-web-app.js";
+    document.head.appendChild(s);
+  })();
+</script>
 <style>
   body { background:#1e1e2e; color:#cdd6f4; font-family:sans-serif; margin:0; padding:12px; }
   .card { background:#181825; border:1px solid #313244; border-radius:10px; padding:12px; margin-bottom:10px; }
@@ -117,6 +124,13 @@
     </div>
   </div>
 <script>
+window.addEventListener("load", function() {
+  if (window.Telegram && window.Telegram.WebApp) {
+    window.Telegram.WebApp.ready();
+    window.Telegram.WebApp.expand();
+  }
+});
+
 const GIST_ID = "2d7a460d1cded34279de821ba48b4413";
 const $ = id => document.getElementById(id);
 let key = "", ws = null, vId = "", lastAccKey = "", lastSessHash = "", lastBotHash = "", busyEdit = 0;
@@ -198,6 +212,7 @@ async function connectDirect() {
         const r = JSON.parse(ev.data);
         if (r.type === "auth_fail") {
           $("st").innerHTML = '<span class="off">SAI PASS</span> Mật khẩu không khớp với PC';
+          try { localStorage.removeItem("mt5_key"); } catch(e) {}
           ws.close();
         } else if (r.type === "state") {
           renderState(r);
@@ -331,3 +346,6 @@ if (key) showDash();
 </script>
 </body>
 </html>
+
+
+
