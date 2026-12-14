@@ -1,1 +1,333 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
+<title>BiendichEA - MT5 Remote</title>
+<style>
+  body { background:#1e1e2e; color:#cdd6f4; font-family:sans-serif; margin:0; padding:12px; }
+  .card { background:#181825; border:1px solid #313244; border-radius:10px; padding:12px; margin-bottom:10px; }
+  h3 { margin:0 0 10px; color:#89b4fa; font-size:16px; }
+  input, select { width:100%; box-sizing:border-box; background:#313244; color:#fff; border:1px solid #45475a; padding:9px; border-radius:6px; margin-bottom:6px; font-size:13px; }
+  button { width:100%; border:none; padding:9px; border-radius:6px; font-weight:bold; font-size:13px; cursor:pointer; margin-top:4px; }
+  button:disabled { opacity:0.6; cursor:not-allowed; }
+  .g { background:#a6e3a1; color:#111; } .b { background:#89b4fa; color:#111; } .y { background:#f9e2af; color:#111; } .r { background:#f38ba8; color:#111; } .p { background:#cba6f7; color:#111; }
+  .row { display:flex; gap:6px; margin-top:6px; } .hide { display:none !important; }
+  .on { background:#a6e3a1; color:#111; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:bold; }
+  .off { background:#f38ba8; color:#111; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:bold; }
+  .wrap { position:relative; border:2px solid #89b4fa; border-radius:8px; overflow:hidden; background:#111; margin-top:8px; min-height:160px; display:flex; align-items:center; justify-content:center; }
+  #img { width:100%; display:block; }
+  #waitTxt { position:absolute; color:#f9e2af; font-size:13px; font-weight:bold; background:rgba(24,24,37,0.85); padding:6px 12px; border-radius:6px; }
+  #msg { color:#f38ba8; font-size:13px; margin-top:6px; font-weight:bold; }
 
+  #fsOverlay { position:fixed; inset:0; background:#000; z-index:9999; overflow:hidden; touch-action:none; }
+  #fsStage { position:absolute; top:50%; left:50%; width:100vh; height:100vw; transform:translate(-50%,-50%) rotate(90deg); display:flex; align-items:center; justify-content:center; }
+  #fsImg { width:100%; height:100%; object-fit:contain; display:block; pointer-events:none; }
+  #cursor { position:absolute; width:26px; height:26px; z-index:10002; pointer-events:none; transform:translate(-3px,-3px); filter:drop-shadow(0 1px 3px #000); }
+  #fsBar { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); z-index:10003; display:flex; gap:6px; background:rgba(24,24,37,0.92); padding:6px 8px; border-radius:10px; border:1px solid #45475a; }
+  #fsBar button { width:auto; margin:0; padding:8px 11px; font-size:12px; white-space:nowrap; }
+
+  #kbPanel { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:10004; background:rgba(24,24,37,0.96); padding:8px; border-radius:10px; border:1px solid #cba6f7; display:flex; flex-direction:column; gap:6px; width:min(420px, 92%); }
+  #kbRow1 { display:flex; gap:6px; }
+  #kbInput { margin:0; padding:7px 10px; font-size:14px; flex:1; }
+  #kbRow1 button, #kbRow2 button { width:auto; margin:0; padding:7px 10px; font-size:12px; white-space:nowrap; }
+  #kbRow2 { display:flex; gap:6px; justify-content:space-between; }
+  #kbRow2 button { flex:1; }
+
+  @media (orientation: landscape) {
+    #fsStage { width:100vw; height:100vh; transform:translate(-50%,-50%) rotate(0deg); }
+  }
+</style>
+</head>
+<body>
+  <div id="loginBox" class="card">
+    <h3>🔐 Kết Nối Tool MT5</h3>
+    <input type="password" id="pin" placeholder="Nhập Pass ĐK Telegram trên PC...">
+    <button type="button" id="btnLogin" class="g">🚀 Kết Nối Ngay</button>
+    <div id="msg"></div>
+  </div>
+
+  <div id="dashBox" class="hide">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div><b style="color:#89b4fa">Trạng thái PC (Trực tiếp P2P)</b><div id="st" style="font-size:13px;margin-top:4px">⏳ Đang tìm máy chủ...</div></div>
+        <button type="button" id="btnLogout" class="r" style="width:auto;padding:6px 12px">Thoát</button>
+      </div>
+      <select id="selSess"><option value="">-- Chọn phiên đã lưu trên PC --</option></select>
+      <div class="row" style="margin-top:2px">
+        <button type="button" id="btnLoadSess" class="b">📂 Mở Phiên</button>
+        <button type="button" id="btnSaveCfg" class="y">💾 Lưu Phiên</button>
+        <button type="button" id="btnDelSess" class="r" style="width:60px">🗑️</button>
+      </div>
+      <div id="cfgMsg" style="color:#a6e3a1;font-size:12px;margin-top:4px"></div>
+    </div>
+
+    <div id="vBox" class="card hide">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b id="vTit" style="color:#f9e2af">🖥️ Màn hình MT5</b>
+        <button type="button" id="btnCloseV" class="r" style="width:auto;padding:4px 10px">✖ Đóng</button>
+      </div>
+      <div class="wrap"><div id="waitTxt" class="hide">⏳ Đang kết nối luồng trực tiếp...</div><img id="img"></div>
+      <div class="row">
+        <button type="button" id="btnFull" class="y">⛶ Điều Khiển Chuột Trực Tiếp (Live)</button>
+        <button type="button" id="btnRef" class="b">🔄 Chụp Lại</button>
+      </div>
+    </div>
+
+    <div id="list"></div>
+
+    <div class="card">
+      <h3>➕ Thêm Tài Khoản MT5</h3>
+      <input type="number" id="nId" placeholder="ID MT5...">
+      <input type="password" id="nPw" placeholder="Mật khẩu...">
+      <select id="nSv"></select>
+      <select id="nBot"><option value="">-- Không chạy Bot --</option></select>
+      <div class="row" style="margin:0"><input id="nSym" value="XAUUSDc" placeholder="Cặp tiền"><select id="nTf"><option>M1</option><option>M5</option><option>M15</option><option>H1</option><option>H4</option></select></div>
+      <button type="button" id="btnAdd" class="g">▶ Đăng Nhập & Chạy Bot</button>
+      <div id="addMsg" style="color:#a6e3a1;font-size:13px;margin-top:6px"></div>
+    </div>
+  </div>
+
+  <div id="fsOverlay" class="hide">
+    <div id="fsStage">
+      <img id="fsImg">
+      <svg id="cursor" viewBox="0 0 24 24"><path fill="#fff" stroke="#111" stroke-width="1.8" d="M4 2 L4 20 L9 15 L13 22 L16 20.5 L12 13.5 L19 13.5 Z"/></svg>
+
+      <div id="kbPanel" class="hide">
+        <div id="kbRow1">
+          <input type="text" id="kbInput" placeholder="Nhập số Lot, giá, chữ...">
+          <button type="button" id="btnKbSend" class="g">Gửi</button>
+          <button type="button" id="btnKbClose" class="r">✖</button>
+        </div>
+        <div id="kbRow2">
+          <button type="button" class="y" data-k="BACKSPACE">⌫ Xóa</button>
+          <button type="button" class="g" data-k="ENTER">↵ Enter</button>
+          <button type="button" class="b" data-k="TAB">↹ Tab</button>
+          <button type="button" class="r" data-k="ESC">Esc</button>
+        </div>
+      </div>
+
+      <div id="fsBar">
+        <button type="button" id="btnLClick" class="g">🖱️ Trái</button>
+        <button type="button" id="btnRClick" class="y">🖱️ Phải</button>
+        <button type="button" id="btnKbToggle" class="p">⌨️ Phím</button>
+        <button type="button" id="btnFsRef" class="b">🔄 Ảnh</button>
+        <button type="button" id="btnExitFs" class="r">✖ Thoát</button>
+      </div>
+    </div>
+  </div>
+<script>
+const GIST_ID = "2d7a460d1cded34279de821ba48b4413";
+const $ = id => document.getElementById(id);
+let key = "", ws = null, vId = "", lastAccKey = "", lastSessHash = "", lastBotHash = "", busyEdit = 0;
+let curX = 200, curY = 150, lastTX = 0, lastTY = 0, streaming = false, reconTmr = null, pingTmr = null;
+try { key = localStorage.getItem("mt5_key") || ""; } catch(e) {}
+
+for (let i = 1; i <= 50; i++) $("nSv").add(new Option(i > 1 ? "Exness-MT5Real" + i : "Exness-MT5Real"));
+for (let i = 1; i <= 15; i++) $("nSv").add(new Option(i > 1 ? "Exness-MT5Trial" + i : "Exness-MT5Trial"));
+
+function sha256(s) {
+  const rr = (v, a) => (v >>> a) | (v << (32 - a));
+  let mp = Math.pow, mw = mp(2, 32), i, j, res = '', w = new Array(), bl = s.length * 8, h = sha256.h = sha256.h || new Array(), k = sha256.k = sha256.k || new Array(), pc = k.length, ic = {};
+  for (let c = 2; pc < 64; c++) if (!ic[c]) { for (i = 0; i < 313; i += c) ic[i] = c; h[pc] = (mp(c, .5) * mw) | 0; k[pc++] = (mp(c, 1 / 3) * mw) | 0; }
+  s += '\x80'; while (s.length % 64 - 56) s += '\x00';
+  for (i = 0; i < s.length; i++) w[i >> 2] |= s.charCodeAt(i) << ((3 - i) % 4) * 8;
+  w[w.length] = (bl / mw) | 0; w[w.length] = bl;
+  for (j = 0; j < w.length;) {
+    let wr = w.slice(j, j += 16), oh = h; h = h.slice(0, 8);
+    for (i = 0; i < 64; i++) {
+      let w15 = wr[i - 15], w2 = wr[i - 2], a = h[0], e = h[4];
+      let t1 = h[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & h[5]) ^ ((~e) & h[6])) + k[i] + (wr[i] = (i < 16) ? wr[i] : (wr[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + wr[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
+      let t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & h[1]) ^ (a & h[2]) ^ (h[1] & h[2]));
+      h = new Array((t1 + t2) | 0).concat(h); h[4] = (h[4] + t1) | 0;
+    }
+    for (i = 0; i < 8; i++) h[i] = (h[i] + oh[i]) | 0;
+  }
+  for (i = 0; i < 8; i++) for (j = 3; j + 1; j--) { let b = (h[i] >> (j * 8)) & 255; res += (b < 16 ? '0' : '') + b.toString(16); }
+  return res;
+}
+
+const msg = t => { $("cfgMsg").innerText = t; setTimeout(() => $("cfgMsg").innerText = "", 3000); };
+const stageSize = () => { const isLand = window.innerWidth > window.innerHeight; return { w: isLand ? window.innerWidth : window.innerHeight, h: isLand ? window.innerHeight : window.innerWidth, isLand }; };
+
+function sendCmd(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    obj.pass_key = key;
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+async function connectDirect() {
+  if (!key) return;
+  clearTimeout(reconTmr);
+  $("st").innerHTML = '⏳ Đang dò đường hầm PC...';
+  try {
+    const res = await fetch("https://" + "api." + "github.com" + "/gists/" + GIST_ID + "?t=" + Date.now(), { cache: "no-store" });
+    const data = await res.json();
+    const raw = data && data.files && data.files["mt5_dir.json"] ? data.files["mt5_dir.json"].content : "{}";
+    const dir = JSON.parse(raw || "{}");
+    const wsUrl = dir[key];
+    if (!wsUrl) {
+      $("st").innerHTML = '<span class="off">OFFLINE</span> Sai Pass hoặc PC chưa bật tool';
+      reconTmr = setTimeout(connectDirect, 4000);
+      return;
+    }
+    if (ws) { try { ws.close(); } catch(e) {} }
+    ws = new WebSocket(wsUrl);
+    ws.binaryType = "blob";
+
+    ws.onopen = () => {
+      $("st").innerHTML = '<span class="on">ONLINE</span> Kết nối trực tiếp tốc độ cao';
+      sendCmd({ cmd: "auth" });
+      if (vId) sendCmd({ cmd: streaming ? "stream_on" : "view_screen", target_id: vId });
+      clearInterval(pingTmr);
+      pingTmr = setInterval(() => sendCmd({ cmd: "ping" }), 15000);
+    };
+
+    ws.onmessage = ev => {
+      if (ev.data instanceof Blob) {
+        const url = URL.createObjectURL(ev.data);
+        const oldUrl = $("img").dataset.blob;
+        $("img").src = url; $("fsImg").src = url;
+        $("img").dataset.blob = url;
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        $("waitTxt").classList.add("hide");
+        return;
+      }
+      try {
+        const r = JSON.parse(ev.data);
+        if (r.type === "auth_fail") {
+          $("st").innerHTML = '<span class="off">SAI PASS</span> Mật khẩu không khớp với PC';
+          ws.close();
+        } else if (r.type === "state") {
+          renderState(r);
+        }
+      } catch(e) {}
+    };
+
+    ws.onclose = () => {
+      clearInterval(pingTmr);
+      if (key) {
+        $("st").innerHTML = '<span class="off">MẤT KẾT NỐI</span> Đang tự nối lại...';
+        reconTmr = setTimeout(connectDirect, 3000);
+      }
+    };
+    ws.onerror = () => { try { ws.close(); } catch(e) {} };
+  } catch (e) {
+    $("st").innerHTML = '<span class="off">LỖI MẠNG</span> Đang thử lại...';
+    reconTmr = setTimeout(connectDirect, 4000);
+  }
+}
+function renderState(r) {
+  const bots = r.bots || new Array(), sessList = r.sessions || new Array(), accs = r.accounts || new Array();
+  const botHash = JSON.stringify(bots);
+  if (botHash !== lastBotHash) {
+    lastBotHash = botHash;
+    const curBot = $("nBot").value;
+    $("nBot").innerHTML = '<option value="">-- Không chạy Bot --</option>';
+    bots.forEach(b => {
+      const o = new Option(b.name, b.path);
+      if (b.path === curBot) o.selected = true;
+      $("nBot").add(o);
+    });
+  }
+
+  if (JSON.stringify(sessList) !== lastSessHash) {
+    lastSessHash = JSON.stringify(sessList); const cur = $("selSess").value;
+    $("selSess").innerHTML = '<option value="">-- Chọn phiên đã lưu (' + sessList.length + ') --</option>';
+    sessList.forEach(n => { const o = new Option(n, n); if (n === cur) o.selected = true; $("selSess").add(o); });
+  }
+
+  const accKey = accs.map(a => a.login + ":" + a.server).join("|") + "#" + bots.length;
+  if (accKey !== lastAccKey && Date.now() > busyEdit) {
+    lastAccKey = accKey;
+    $("list").innerHTML = accs.map(a => {
+      const bOpts = new Array('<option value="">-- Không chạy Bot --</option>').concat(bots.map(b => `<option value="${b.path}" ${b.name === a.bot ? 'selected' : ''}>${b.name}</option>`)).join("");
+      const tOpts = new Array("M1","M5","M15","H1","H4").map(t => `<option ${t === a.tf ? 'selected' : ''}>${t}</option>`).join("");
+      return `<div class="card"><div style="display:flex;justify-content:space-between;margin-bottom:6px"><b style="color:#f9e2af">#${a.login} (${a.server})</b><span id="badge_${a.login}" class="${a.active?'on':'off'}">${a.active?'CHẠY':'TẮT'}</span></div><select id="ub_${a.login}">${bOpts}</select><div class="row" style="margin:0"><input id="us_${a.login}" value="${a.sym||'XAUUSDc'}" placeholder="Cặp tiền"><select id="ut_${a.login}" style="width:90px">${tOpts}</select></div><div class="row"><button type="button" class="y" data-u="${a.login}">🔄 Cập Nhật</button><button type="button" class="b" data-v="${a.login}">🖥️ Xem & Bấm</button><button type="button" id="tbtn_${a.login}" class="${a.active?'r':'g'}" data-t="${a.login}">${a.active?'⏹ Tắt':'▶ Mở'}</button></div></div>`;
+    }).join("");
+    $("list").querySelectorAll("select, input").forEach(el => { el.onfocus = el.ontouchstart = () => { busyEdit = Date.now() + 15000; }; });
+    $("list").querySelectorAll("[data-u]").forEach(b => b.onclick = () => { const id = b.dataset.u; busyEdit = 0; sendCmd({cmd:'update', target_id:id, bot:$("ub_"+id).value, sym:$("us_"+id).value.trim(), tf:$("ut_"+id).value}); b.innerText = "⏳ Đang cập nhật..."; setTimeout(() => b.innerText = "🔄 Cập Nhật", 1500); });
+    $("list").querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
+      vId = b.dataset.v;
+      $("waitTxt").innerText = "⏳ Đang mở màn hình MT5...";
+      $("waitTxt").classList.remove("hide");
+      $("vTit").innerText = "🖥️ MT5 #" + vId;
+      $("vBox").classList.remove("hide");
+      window.scrollTo({top:0,behavior:'smooth'});
+      sendCmd({cmd:'view_screen', target_id:vId});
+    });
+    $("list").querySelectorAll("[data-t]").forEach(b => b.onclick = () => { sendCmd({cmd:'toggle', target_id:b.dataset.t}); });
+  } else {
+    accs.forEach(a => {
+      const bg = $("badge_" + a.login), tb = $("tbtn_" + a.login);
+      if (bg) { bg.className = a.active ? 'on' : 'off'; bg.innerText = a.active ? 'CHẠY' : 'TẮT'; }
+      if (tb) { tb.className = a.active ? 'r' : 'g'; tb.innerText = a.active ? '⏹ Tắt' : '▶ Mở'; }
+    });
+  }
+}
+
+$("btnLogin").onclick = () => { const p = $("pin").value.trim(); if (p.length < 4) return $("msg").innerText = "⚠️ Pass tối thiểu 4 ký tự!"; $("msg").innerText = ""; key = sha256(unescape(encodeURIComponent(p))); try { localStorage.setItem("mt5_key", key); } catch(e) {} showDash(); };
+$("btnLogout").onclick = () => { streaming = false; try { localStorage.removeItem("mt5_key"); } catch(e) {} key = ""; clearTimeout(reconTmr); clearInterval(pingTmr); if (ws) { try { ws.close(); } catch(e) {} } $("dashBox").classList.add("hide"); $("loginBox").classList.remove("hide"); };
+$("btnLoadSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên!"); sendCmd({cmd:'load_session', session_name:s}); msg("⏳ Đang mở phiên..."); setTimeout(() => lastAccKey = "", 1200); };
+$("btnSaveCfg").onclick = () => { sendCmd({cmd:'save_session'}); msg("✅ Đã gửi lệnh lưu phiên!"); };
+$("btnDelSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên cần xóa!"); sendCmd({cmd:'delete_session', session_name:s}); msg("🗑️ Đã xóa phiên!"); };
+
+$("btnCloseV").onclick = () => { streaming = false; vId = ""; $("vBox").classList.add("hide"); sendCmd({cmd:'stream_off'}); };
+$("btnRef").onclick = $("btnFsRef").onclick = () => { if (vId) sendCmd({cmd:'view_screen', target_id:vId}); };
+$("btnFull").onclick = () => {
+  if (!vId) return;
+  $("fsOverlay").classList.remove("hide");
+  const st = stageSize(); curX = st.w / 2; curY = st.h / 2;
+  $("cursor").style.left = curX + "px"; $("cursor").style.top = curY + "px";
+  streaming = true;
+  sendCmd({cmd:'stream_on', target_id:vId});
+};
+$("btnExitFs").onclick = () => { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); sendCmd({cmd:'stream_off'}); };
+document.addEventListener("visibilitychange", () => { if (document.hidden && streaming) { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); sendCmd({cmd:'stream_off'}); } });
+
+$("btnKbToggle").onclick = () => {
+  $("kbPanel").classList.toggle("hide");
+  if (!$("kbPanel").classList.contains("hide")) $("kbInput").focus();
+};
+$("btnKbClose").onclick = () => $("kbPanel").classList.add("hide");
+$("btnKbSend").onclick = () => {
+  const txt = $("kbInput").value;
+  if (!txt || !vId) return;
+  sendCmd({cmd:'type_text', target_id:vId, text:txt});
+  $("kbInput").value = "";
+};
+$("kbInput").addEventListener("keydown", e => { if (e.key === "Enter") $("btnKbSend").click(); });
+document.querySelectorAll("#kbRow2 button").forEach(b => {
+  b.onclick = () => { if (vId) sendCmd({cmd:'key_press', target_id:vId, key:b.dataset.k}); };
+});
+
+$("fsOverlay").addEventListener("touchstart", e => { if (!e.target.closest("#fsBar") && !e.target.closest("#kbPanel")) { lastTX = e.touches[0].clientX; lastTY = e.touches[0].clientY; } }, {passive: true});
+$("fsOverlay").addEventListener("touchmove", e => {
+  if (e.target.closest("#fsBar") || e.target.closest("#kbPanel")) return;
+  const rDx = e.touches[0].clientX - lastTX, rDy = e.touches[0].clientY - lastTY; lastTX = e.touches[0].clientX; lastTY = e.touches[0].clientY;
+  const st = stageSize(); curX = Math.max(0, Math.min(st.w, curX + (st.isLand ? rDx : rDy) * 1.3)); curY = Math.max(0, Math.min(st.h, curY + (st.isLand ? rDy : -rDx) * 1.3));
+  $("cursor").style.left = curX + "px"; $("cursor").style.top = curY + "px";
+}, {passive: true});
+
+function sendClick(type) {
+  if (!vId) return;
+  const st = stageSize(), natW = $("fsImg").naturalWidth || 16, natH = $("fsImg").naturalHeight || 9, sc = Math.min(st.w / natW, st.h / natH), dW = natW * sc, dH = natH * sc;
+  const rx = Math.max(0, Math.min(1, (curX - (st.w - dW) / 2) / dW)), ry = Math.max(0, Math.min(1, (curY - (st.h - dH) / 2) / dH));
+  sendCmd({cmd: type, target_id: vId, rx, ry});
+}
+$("btnLClick").onclick = () => sendClick('click');
+$("btnRClick").onclick = () => sendClick('rclick');
+
+$("btnAdd").onclick = () => {
+  const login = $("nId").value.trim(), password = $("nPw").value.trim();
+  if (!login || !password) return $("addMsg").innerText = "⚠️ Nhập đủ ID và Pass!";
+  sendCmd({cmd:'add', login, password, server:$("nSv").value, bot:$("nBot").value, sym:$("nSym").value.trim(), tf:$("nTf").value});
+  $("nId").value = ""; $("nPw").value = ""; $("addMsg").innerText = "✅ Đã gửi lệnh mở #" + login;
+};
+
+function showDash() { $("loginBox").classList.add("hide"); $("dashBox").classList.remove("hide"); connectDirect(); }
+if (key) showDash();
+</script>
+</body>
+</html>
