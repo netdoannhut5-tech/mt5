@@ -1,16 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
-<title>BiendichEA - MT5 Remote</title>
-<script>
-  (function(){
-    var s = document.createElement("script");
-    s.src = "https://" + "telegram.org" + "/js/telegram-web-app.js";
-    document.head.appendChild(s);
-  })();
-</script>
+<base target="_top">
 <style>
   body { background:#1e1e2e; color:#cdd6f4; font-family:sans-serif; margin:0; padding:12px; }
   .card { background:#181825; border:1px solid #313244; border-radius:10px; padding:12px; margin-bottom:10px; }
@@ -57,7 +48,7 @@
   <div id="dashBox" class="hide">
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <div><b style="color:#89b4fa">Trạng thái PC (Trực tiếp P2P)</b><div id="st" style="font-size:13px;margin-top:4px">⏳ Đang tìm máy chủ...</div></div>
+        <div><b style="color:#89b4fa">Trạng thái PC</b><div id="st" style="font-size:13px;margin-top:4px">⏳ Đang kết nối...</div></div>
         <button type="button" id="btnLogout" class="r" style="width:auto;padding:6px 12px">Thoát</button>
       </div>
       <select id="selSess"><option value="">-- Chọn phiên đã lưu trên PC --</option></select>
@@ -74,10 +65,10 @@
         <b id="vTit" style="color:#f9e2af">🖥️ Màn hình MT5</b>
         <button type="button" id="btnCloseV" class="r" style="width:auto;padding:4px 10px">✖ Đóng</button>
       </div>
-      <div class="wrap"><div id="waitTxt" class="hide">⏳ Đang kết nối luồng trực tiếp...</div><img id="img"></div>
+      <div class="wrap"><div id="waitTxt" class="hide">⏳ Đang tải ảnh MT5...</div><img id="img"></div>
       <div class="row">
         <button type="button" id="btnFull" class="y">⛶ Điều Khiển Chuột Trực Tiếp (Live)</button>
-        <button type="button" id="btnRef" class="b">🔄 Chụp Lại</button>
+        <button type="button" id="btnRef" class="b">🔄 Làm Mới</button>
       </div>
     </div>
 
@@ -124,17 +115,8 @@
     </div>
   </div>
 <script>
-window.addEventListener("load", function() {
-  if (window.Telegram && window.Telegram.WebApp) {
-    window.Telegram.WebApp.ready();
-    window.Telegram.WebApp.expand();
-  }
-});
-
-const GIST_ID = "2d7a460d1cded34279de821ba48b4413";
 const $ = id => document.getElementById(id);
-let key = "", ws = null, vId = "", lastAccKey = "", lastSessHash = "", lastBotHash = "", busyEdit = 0;
-let curX = 200, curY = 150, lastTX = 0, lastTY = 0, streaming = false, reconTmr = null, pingTmr = null;
+let key = "", vId = "", lastTs = 0, tmr = null, lastAccKey = "", lastSessHash = "", lastBotHash = "", busyEdit = 0, curX = 200, curY = 150, lastTX = 0, lastTY = 0, streaming = false, imgBusySince = 0, lastKeepAlive = 0, burstTimers = new Array(), refLock = false;
 try { key = localStorage.getItem("mt5_key") || ""; } catch(e) {}
 
 for (let i = 1; i <= 50; i++) $("nSv").add(new Option(i > 1 ? "Exness-MT5Real" + i : "Exness-MT5Real"));
@@ -162,144 +144,95 @@ function sha256(s) {
 }
 
 const msg = t => { $("cfgMsg").innerText = t; setTimeout(() => $("cfgMsg").innerText = "", 3000); };
+const cmd = o => google.script.run.pushRemoteCommand(key, o);
 const stageSize = () => { const isLand = window.innerWidth > window.innerHeight; return { w: isLand ? window.innerWidth : window.innerHeight, h: isLand ? window.innerHeight : window.innerWidth, isLand }; };
 
-function sendCmd(obj) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    obj.pass_key = key;
-    ws.send(JSON.stringify(obj));
-  }
-}
-
-async function connectDirect() {
-  if (!key) return;
-  clearTimeout(reconTmr);
-  $("st").innerHTML = '⏳ Đang dò đường hầm PC...';
-  try {
-    const res = await fetch("https://" + "api." + "github.com" + "/gists/" + GIST_ID + "?t=" + Date.now(), { cache: "no-store" });
-    const data = await res.json();
-    const raw = data && data.files && data.files["mt5_dir.json"] ? data.files["mt5_dir.json"].content : "{}";
-    const dir = JSON.parse(raw || "{}");
-    const wsUrl = dir[key];
-    if (!wsUrl) {
-      $("st").innerHTML = '<span class="off">OFFLINE</span> Sai Pass hoặc PC chưa bật tool';
-      reconTmr = setTimeout(connectDirect, 4000);
-      return;
+function pullImg(forceNow) {
+  if (!vId) return;
+  if (!forceNow && imgBusySince && (Date.now() - imgBusySince) < 4000) return;
+  imgBusySince = Date.now();
+  google.script.run.withSuccessHandler(s => {
+    imgBusySince = 0;
+    if (s && s.img && s.ts > lastTs) {
+      lastTs = s.ts; const src = "data:image/jpeg;base64," + s.img;
+      $("img").src = src; $("fsImg").src = src;
+      $("waitTxt").classList.add("hide");
     }
-    if (ws) { try { ws.close(); } catch(e) {} }
-    ws = new WebSocket(wsUrl);
-    ws.binaryType = "blob";
-
-    ws.onopen = () => {
-      $("st").innerHTML = '<span class="on">ONLINE</span> Kết nối trực tiếp tốc độ cao';
-      sendCmd({ cmd: "auth" });
-      if (vId) sendCmd({ cmd: streaming ? "stream_on" : "view_screen", target_id: vId });
-      clearInterval(pingTmr);
-      pingTmr = setInterval(() => sendCmd({ cmd: "ping" }), 15000);
-    };
-
-    ws.onmessage = ev => {
-      if (ev.data instanceof Blob) {
-        const url = URL.createObjectURL(ev.data);
-        const oldUrl = $("img").dataset.blob;
-        $("img").src = url; $("fsImg").src = url;
-        $("img").dataset.blob = url;
-        if (oldUrl) URL.revokeObjectURL(oldUrl);
-        $("waitTxt").classList.add("hide");
-        return;
-      }
-      try {
-        const r = JSON.parse(ev.data);
-        if (r.type === "auth_fail") {
-          $("st").innerHTML = '<span class="off">SAI PASS</span> Mật khẩu không khớp với PC';
-          try { localStorage.removeItem("mt5_key"); } catch(e) {}
-          ws.close();
-        } else if (r.type === "state") {
-          renderState(r);
-        }
-      } catch(e) {}
-    };
-
-    ws.onclose = () => {
-      clearInterval(pingTmr);
-      if (key) {
-        $("st").innerHTML = '<span class="off">MẤT KẾT NỐI</span> Đang tự nối lại...';
-        reconTmr = setTimeout(connectDirect, 3000);
-      }
-    };
-    ws.onerror = () => { try { ws.close(); } catch(e) {} };
-  } catch (e) {
-    $("st").innerHTML = '<span class="off">LỖI MẠNG</span> Đang thử lại...';
-    reconTmr = setTimeout(connectDirect, 4000);
-  }
-}
-function renderState(r) {
-  const bots = r.bots || new Array(), sessList = r.sessions || new Array(), accs = r.accounts || new Array();
-  const botHash = JSON.stringify(bots);
-  if (botHash !== lastBotHash) {
-    lastBotHash = botHash;
-    const curBot = $("nBot").value;
-    $("nBot").innerHTML = '<option value="">-- Không chạy Bot --</option>';
-    bots.forEach(b => {
-      const o = new Option(b.name, b.path);
-      if (b.path === curBot) o.selected = true;
-      $("nBot").add(o);
-    });
-  }
-
-  if (JSON.stringify(sessList) !== lastSessHash) {
-    lastSessHash = JSON.stringify(sessList); const cur = $("selSess").value;
-    $("selSess").innerHTML = '<option value="">-- Chọn phiên đã lưu (' + sessList.length + ') --</option>';
-    sessList.forEach(n => { const o = new Option(n, n); if (n === cur) o.selected = true; $("selSess").add(o); });
-  }
-
-  const accKey = accs.map(a => a.login + ":" + a.server).join("|") + "#" + bots.length;
-  if (accKey !== lastAccKey && Date.now() > busyEdit) {
-    lastAccKey = accKey;
-    $("list").innerHTML = accs.map(a => {
-      const bOpts = new Array('<option value="">-- Không chạy Bot --</option>').concat(bots.map(b => `<option value="${b.path}" ${b.name === a.bot ? 'selected' : ''}>${b.name}</option>`)).join("");
-      const tOpts = new Array("M1","M5","M15","H1","H4").map(t => `<option ${t === a.tf ? 'selected' : ''}>${t}</option>`).join("");
-      return `<div class="card"><div style="display:flex;justify-content:space-between;margin-bottom:6px"><b style="color:#f9e2af">#${a.login} (${a.server})</b><span id="badge_${a.login}" class="${a.active?'on':'off'}">${a.active?'CHẠY':'TẮT'}</span></div><select id="ub_${a.login}">${bOpts}</select><div class="row" style="margin:0"><input id="us_${a.login}" value="${a.sym||'XAUUSDc'}" placeholder="Cặp tiền"><select id="ut_${a.login}" style="width:90px">${tOpts}</select></div><div class="row"><button type="button" class="y" data-u="${a.login}">🔄 Cập Nhật</button><button type="button" class="b" data-v="${a.login}">🖥️ Xem & Bấm</button><button type="button" id="tbtn_${a.login}" class="${a.active?'r':'g'}" data-t="${a.login}">${a.active?'⏹ Tắt':'▶ Mở'}</button></div></div>`;
-    }).join("");
-    $("list").querySelectorAll("select, input").forEach(el => { el.onfocus = el.ontouchstart = () => { busyEdit = Date.now() + 15000; }; });
-    $("list").querySelectorAll("[data-u]").forEach(b => b.onclick = () => { const id = b.dataset.u; busyEdit = 0; sendCmd({cmd:'update', target_id:id, bot:$("ub_"+id).value, sym:$("us_"+id).value.trim(), tf:$("ut_"+id).value}); b.innerText = "⏳ Đang cập nhật..."; setTimeout(() => b.innerText = "🔄 Cập Nhật", 1500); });
-    $("list").querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
-      vId = b.dataset.v;
-      $("waitTxt").innerText = "⏳ Đang mở màn hình MT5...";
-      $("waitTxt").classList.remove("hide");
-      $("vTit").innerText = "🖥️ MT5 #" + vId;
-      $("vBox").classList.remove("hide");
-      window.scrollTo({top:0,behavior:'smooth'});
-      sendCmd({cmd:'view_screen', target_id:vId});
-    });
-    $("list").querySelectorAll("[data-t]").forEach(b => b.onclick = () => { sendCmd({cmd:'toggle', target_id:b.dataset.t}); });
-  } else {
-    accs.forEach(a => {
-      const bg = $("badge_" + a.login), tb = $("tbtn_" + a.login);
-      if (bg) { bg.className = a.active ? 'on' : 'off'; bg.innerText = a.active ? 'CHẠY' : 'TẮT'; }
-      if (tb) { tb.className = a.active ? 'r' : 'g'; tb.innerText = a.active ? '⏹ Tắt' : '▶ Mở'; }
-    });
-  }
+  }).withFailureHandler(() => { imgBusySince = 0; }).getScreenImage(key);
 }
 
+function refreshBurst(delays) {
+  burstTimers.forEach(t => clearTimeout(t));
+  const list = delays ? delays : new Array(600, 1300, 2100);
+  burstTimers = list.map(ms => setTimeout(() => pullImg(true), ms));
+}
+
+function triggerRefreshCooldown() {
+  if (refLock || !vId) return;
+  refLock = true;
+  lastTs = 0;
+  $("waitTxt").innerText = "⏳ Đang làm mới ảnh MT5...";
+  $("waitTxt").classList.remove("hide");
+  cmd({cmd:'view_screen', target_id:vId});
+  refreshBurst(new Array(800, 1700, 2700));
+  let sec = 3;
+  $("btnRef").disabled = $("btnFsRef").disabled = true;
+  $("btnRef").innerText = `⏳ Chờ ${sec}s...`;
+  $("btnFsRef").innerText = `⏳ ${sec}s`;
+  const cd = setInterval(() => {
+    sec--;
+    if (sec > 0) {
+      $("btnRef").innerText = `⏳ Chờ ${sec}s...`;
+      $("btnFsRef").innerText = `⏳ ${sec}s`;
+    } else {
+      clearInterval(cd);
+      refLock = false;
+      $("btnRef").disabled = $("btnFsRef").disabled = false;
+      $("btnRef").innerText = "🔄 Làm Mới";
+      $("btnFsRef").innerText = "🔄 Ảnh";
+      $("waitTxt").classList.add("hide");
+    }
+  }, 1000);
+}
+
+function streamLoop() {
+  if (!streaming || !vId) return;
+  if (Date.now() - lastKeepAlive > 45000) {
+    lastKeepAlive = Date.now();
+    cmd({cmd:'stream_on', target_id:vId});
+  }
+  if (imgBusySince && (Date.now() - imgBusySince) < 4000) {
+    setTimeout(streamLoop, 220);
+    return;
+  }
+  imgBusySince = Date.now();
+  google.script.run.withSuccessHandler(s => {
+    imgBusySince = 0;
+    if (s && s.img && s.ts > lastTs) {
+      lastTs = s.ts; const src = "data:image/jpeg;base64," + s.img;
+      $("img").src = src; $("fsImg").src = src;
+    }
+    if (streaming) setTimeout(streamLoop, 450);
+  }).withFailureHandler(() => { imgBusySince = 0; if (streaming) setTimeout(streamLoop, 850); }).getScreenImage(key);
+}
 $("btnLogin").onclick = () => { const p = $("pin").value.trim(); if (p.length < 4) return $("msg").innerText = "⚠️ Pass tối thiểu 4 ký tự!"; $("msg").innerText = ""; key = sha256(unescape(encodeURIComponent(p))); try { localStorage.setItem("mt5_key", key); } catch(e) {} showDash(); };
-$("btnLogout").onclick = () => { streaming = false; try { localStorage.removeItem("mt5_key"); } catch(e) {} key = ""; clearTimeout(reconTmr); clearInterval(pingTmr); if (ws) { try { ws.close(); } catch(e) {} } $("dashBox").classList.add("hide"); $("loginBox").classList.remove("hide"); };
-$("btnLoadSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên!"); sendCmd({cmd:'load_session', session_name:s}); msg("⏳ Đang mở phiên..."); setTimeout(() => lastAccKey = "", 1200); };
-$("btnSaveCfg").onclick = () => { sendCmd({cmd:'save_session'}); msg("✅ Đã gửi lệnh lưu phiên!"); };
-$("btnDelSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên cần xóa!"); sendCmd({cmd:'delete_session', session_name:s}); msg("🗑️ Đã xóa phiên!"); };
+$("btnLogout").onclick = () => { streaming = false; try { localStorage.removeItem("mt5_key"); } catch(e) {} key = ""; clearInterval(tmr); $("dashBox").classList.add("hide"); $("loginBox").classList.remove("hide"); };
+$("btnLoadSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên!"); cmd({cmd:'load_session', session_name:s}); msg("⏳ Đang mở phiên..."); setTimeout(() => lastAccKey = "", 1500); };
+$("btnSaveCfg").onclick = () => { cmd({cmd:'save_session'}); msg("✅ Đã gửi lệnh lưu phiên!"); setTimeout(() => lastSessHash = "", 1500); };
+$("btnDelSess").onclick = () => { const s = $("selSess").value; if (!s) return msg("⚠️ Chọn phiên cần xóa!"); cmd({cmd:'delete_session', session_name:s}); msg("🗑️ Đã xóa phiên!"); setTimeout(() => lastSessHash = "", 1500); };
 
-$("btnCloseV").onclick = () => { streaming = false; vId = ""; $("vBox").classList.add("hide"); sendCmd({cmd:'stream_off'}); };
-$("btnRef").onclick = $("btnFsRef").onclick = () => { if (vId) sendCmd({cmd:'view_screen', target_id:vId}); };
+$("btnCloseV").onclick = () => { streaming = false; vId = ""; $("vBox").classList.add("hide"); cmd({cmd:'stream_off'}); };
+$("btnRef").onclick = $("btnFsRef").onclick = () => triggerRefreshCooldown();
 $("btnFull").onclick = () => {
   if (!vId) return;
   $("fsOverlay").classList.remove("hide");
   const st = stageSize(); curX = st.w / 2; curY = st.h / 2;
   $("cursor").style.left = curX + "px"; $("cursor").style.top = curY + "px";
-  streaming = true;
-  sendCmd({cmd:'stream_on', target_id:vId});
+  streaming = true; imgBusySince = 0; lastKeepAlive = Date.now();
+  cmd({cmd:'stream_on', target_id:vId}); streamLoop();
 };
-$("btnExitFs").onclick = () => { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); sendCmd({cmd:'stream_off'}); };
-document.addEventListener("visibilitychange", () => { if (document.hidden && streaming) { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); sendCmd({cmd:'stream_off'}); } });
+$("btnExitFs").onclick = () => { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); cmd({cmd:'stream_off'}); };
+document.addEventListener("visibilitychange", () => { if (document.hidden && streaming) { streaming = false; $("kbPanel").classList.add("hide"); $("fsOverlay").classList.add("hide"); cmd({cmd:'stream_off'}); } });
 
 $("btnKbToggle").onclick = () => {
   $("kbPanel").classList.toggle("hide");
@@ -309,12 +242,13 @@ $("btnKbClose").onclick = () => $("kbPanel").classList.add("hide");
 $("btnKbSend").onclick = () => {
   const txt = $("kbInput").value;
   if (!txt || !vId) return;
-  sendCmd({cmd:'type_text', target_id:vId, text:txt});
+  cmd({cmd:'type_text', target_id:vId, text:txt});
   $("kbInput").value = "";
+  refreshBurst(new Array(600, 1300, 2100));
 };
 $("kbInput").addEventListener("keydown", e => { if (e.key === "Enter") $("btnKbSend").click(); });
 document.querySelectorAll("#kbRow2 button").forEach(b => {
-  b.onclick = () => { if (vId) sendCmd({cmd:'key_press', target_id:vId, key:b.dataset.k}); };
+  b.onclick = () => { if (vId) { cmd({cmd:'key_press', target_id:vId, key:b.dataset.k}); refreshBurst(new Array(600, 1300, 2100)); } };
 });
 
 $("fsOverlay").addEventListener("touchstart", e => { if (!e.target.closest("#fsBar") && !e.target.closest("#kbPanel")) { lastTX = e.touches[0].clientX; lastTY = e.touches[0].clientY; } }, {passive: true});
@@ -329,7 +263,8 @@ function sendClick(type) {
   if (!vId) return;
   const st = stageSize(), natW = $("fsImg").naturalWidth || 16, natH = $("fsImg").naturalHeight || 9, sc = Math.min(st.w / natW, st.h / natH), dW = natW * sc, dH = natH * sc;
   const rx = Math.max(0, Math.min(1, (curX - (st.w - dW) / 2) / dW)), ry = Math.max(0, Math.min(1, (curY - (st.h - dH) / 2) / dH));
-  sendCmd({cmd: type, target_id: vId, rx, ry});
+  cmd({cmd: type, target_id: vId, rx, ry});
+  refreshBurst(new Array(600, 1300, 2100));
 }
 $("btnLClick").onclick = () => sendClick('click');
 $("btnRClick").onclick = () => sendClick('rclick');
@@ -337,15 +272,70 @@ $("btnRClick").onclick = () => sendClick('rclick');
 $("btnAdd").onclick = () => {
   const login = $("nId").value.trim(), password = $("nPw").value.trim();
   if (!login || !password) return $("addMsg").innerText = "⚠️ Nhập đủ ID và Pass!";
-  sendCmd({cmd:'add', login, password, server:$("nSv").value, bot:$("nBot").value, sym:$("nSym").value.trim(), tf:$("nTf").value});
+  cmd({cmd:'add', login, password, server:$("nSv").value, bot:$("nBot").value, sym:$("nSym").value.trim(), tf:$("nTf").value});
   $("nId").value = ""; $("nPw").value = ""; $("addMsg").innerText = "✅ Đã gửi lệnh mở #" + login;
 };
 
-function showDash() { $("loginBox").classList.add("hide"); $("dashBox").classList.remove("hide"); connectDirect(); }
+function showDash() { $("loginBox").classList.add("hide"); $("dashBox").classList.remove("hide"); sync(); clearInterval(tmr); tmr = setInterval(sync, 2500); }
+
+function sync() {
+  if (!key) return;
+  google.script.run.withSuccessHandler(r => {
+    if (!r || !r.online) return $("st").innerHTML = '<span class="off">OFFLINE</span> Chưa bật tool PC hoặc sai Pass';
+    $("st").innerHTML = '<span class="on">ONLINE</span> Đã kết nối PC';
+    const bots = r.bots || new Array(), sessList = r.sessions || new Array(), accs = r.accounts || new Array();
+
+    const botHash = JSON.stringify(bots);
+    if (botHash !== lastBotHash) {
+      lastBotHash = botHash;
+      const curBot = $("nBot").value;
+      $("nBot").innerHTML = '<option value="">-- Không chạy Bot --</option>';
+      bots.forEach(b => {
+        const o = new Option(b.name, b.path);
+        if (b.path === curBot) o.selected = true;
+        $("nBot").add(o);
+      });
+    }
+
+    if (JSON.stringify(sessList) !== lastSessHash) {
+      lastSessHash = JSON.stringify(sessList); const cur = $("selSess").value;
+      $("selSess").innerHTML = '<option value="">-- Chọn phiên đã lưu (' + sessList.length + ') --</option>';
+      sessList.forEach(n => { const o = new Option(n, n); if (n === cur) o.selected = true; $("selSess").add(o); });
+    }
+
+    const accKey = accs.map(a => a.login + ":" + a.server).join("|") + "#" + bots.length;
+    if (accKey !== lastAccKey && Date.now() > busyEdit) {
+      lastAccKey = accKey;
+      $("list").innerHTML = accs.map(a => {
+        const bOpts = new Array('<option value="">-- Không chạy Bot --</option>').concat(bots.map(b => `<option value="${b.path}" ${b.name === a.bot ? 'selected' : ''}>${b.name}</option>`)).join("");
+        const tOpts = new Array("M1","M5","M15","H1","H4").map(t => `<option ${t === a.tf ? 'selected' : ''}>${t}</option>`).join("");
+        return `<div class="card"><div style="display:flex;justify-content:space-between;margin-bottom:6px"><b style="color:#f9e2af">#${a.login} (${a.server})</b><span id="badge_${a.login}" class="${a.active?'on':'off'}">${a.active?'CHẠY':'TẮT'}</span></div><select id="ub_${a.login}">${bOpts}</select><div class="row" style="margin:0"><input id="us_${a.login}" value="${a.sym||'XAUUSDc'}" placeholder="Cặp tiền"><select id="ut_${a.login}" style="width:90px">${tOpts}</select></div><div class="row"><button type="button" class="y" data-u="${a.login}">🔄 Cập Nhật</button><button type="button" class="b" data-v="${a.login}">🖥️ Xem & Bấm</button><button type="button" id="tbtn_${a.login}" class="${a.active?'r':'g'}" data-t="${a.login}">${a.active?'⏹ Tắt':'▶ Mở'}</button></div></div>`;
+      }).join("");
+      $("list").querySelectorAll("select, input").forEach(el => { el.onfocus = el.ontouchstart = () => { busyEdit = Date.now() + 15000; }; });
+      $("list").querySelectorAll("[data-u]").forEach(b => b.onclick = () => { const id = b.dataset.u; busyEdit = 0; cmd({cmd:'update', target_id:id, bot:$("ub_"+id).value, sym:$("us_"+id).value.trim(), tf:$("ut_"+id).value}); b.innerText = "⏳ Đang cập nhật..."; setTimeout(() => b.innerText = "🔄 Cập Nhật", 2000); });
+      $("list").querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
+        vId = b.dataset.v; lastTs = 0; imgBusySince = 0;
+        $("img").removeAttribute("src");
+        $("waitTxt").innerText = "⏳ Đang tải ảnh MT5...";
+        $("waitTxt").classList.remove("hide");
+        $("vTit").innerText = "🖥️ MT5 #" + vId;
+        $("vBox").classList.remove("hide");
+        window.scrollTo({top:0,behavior:'smooth'});
+        cmd({cmd:'view_screen', target_id:vId});
+        refreshBurst(new Array(800, 1800, 3500));
+      });
+      $("list").querySelectorAll("[data-t]").forEach(b => b.onclick = () => { cmd({cmd:'toggle', target_id:b.dataset.t}); });
+    } else {
+      accs.forEach(a => {
+        const bg = $("badge_" + a.login), tb = $("tbtn_" + a.login);
+        if (bg) { bg.className = a.active ? 'on' : 'off'; bg.innerText = a.active ? 'CHẠY' : 'TẮT'; }
+        if (tb) { tb.className = a.active ? 'r' : 'g'; tb.innerText = a.active ? '⏹ Tắt' : '▶ Mở'; }
+      });
+    }
+  }).getRemoteState(key);
+  if (!streaming) pullImg(false);
+}
 if (key) showDash();
 </script>
 </body>
 </html>
-
-
-
